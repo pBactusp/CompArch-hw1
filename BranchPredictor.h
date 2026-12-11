@@ -46,13 +46,14 @@ struct BTBEntry {
     uint32_t tag = 0;
     uint32_t target = 0;
     uint32_t history = 0;
-    bool isInitialized = 0;
+    bool isInitialized = false;
     std::vector<FSM> stateMachines;
 
     void overwrite(uint32_t tag, uint32_t target, States fsmState) {
         this->tag = tag;
         this->target = target;
         history = 0;
+        isInitialized = true;
         
         for (auto &fsm : stateMachines) {
             fsm.setState(fsmState);
@@ -89,6 +90,7 @@ class BranchPredictor {
     uint32_t m_historyMask;
     States m_fsmInitialState;
     ShareType m_shareType;
+    uint32_t m_indexBits = 0;
 
     bool m_isGlobalHist;
     bool m_isGlobalTables;
@@ -101,20 +103,22 @@ class BranchPredictor {
 
 
     BTBEntry* getEntry(uint32_t pc, uint32_t* tag) {
-        *tag = pc & m_tagMask;
-        uint32_t entryIndex = pc >> m_tagSize;
+        *tag = (pc >> ( 2 + m_indexBits)) & m_tagMask;
+        uint32_t entryIndex = (pc >> 2) & (m_entries.size() - 1);
 
         return &m_entries[entryIndex];
     }
     FSM* getFsm(uint32_t pc, BTBEntry* entry) {
-        uint32_t fsmIndex = entry->history;
+        uint32_t fsmIndex = m_isGlobalHist ? m_globalHistory : entry->history;
 
-
-        if (m_shareType == SHARE_LSB) {
-            fsmIndex ^= pc >> 2;
-        }
-        else if (m_shareType == SHARE_MID) {
-            fsmIndex ^= pc >> 16;
+        if (m_isGlobalTables)
+        {
+            if (m_shareType == SHARE_LSB) {
+                fsmIndex ^= (pc >> 2) & m_historyMask;
+            }
+            else if (m_shareType == SHARE_MID) {
+                fsmIndex ^= (pc >> 16) & m_historyMask;
+            }
         }
 
         return m_isGlobalTables ? &m_globalStateMachines[fsmIndex] : &entry->stateMachines[fsmIndex];
@@ -123,7 +127,7 @@ class BranchPredictor {
 
     uint32_t getBTBEntrySize() {
         return m_tagSize                                                // tag
-        + 32                                                            // address size
+        + 30                                                           // address size
         + (m_isGlobalHist ? 0 : m_historySize)                          // history register
         + 1                                                             // isInitialized
         + (m_isGlobalTables ? 0 : 2 * (size_t{1} << m_historySize));    // stateMachines
@@ -137,8 +141,7 @@ class BranchPredictor {
 
 
 public:
-    BranchPredictor(uint32_t entries, uint32_t tagSize, uint32_t historySize, uint32_t fsmInitialState, bool isGlobalHist, bool isGlobalTables, int shareType) : 
-    m_entries(entries),
+    BranchPredictor(uint32_t entries, uint32_t tagSize, uint32_t historySize, uint32_t fsmInitialState, bool isGlobalHist, bool isGlobalTables, int shareType) :
     m_tagSize(tagSize),
     m_tagMask(getMaskForNLowestBits(tagSize)),
     m_historySize(historySize),
@@ -147,12 +150,13 @@ public:
     m_shareType(static_cast<ShareType>(shareType)),
     m_isGlobalHist(isGlobalHist),
     m_isGlobalTables(isGlobalTables),
-    m_globalStateMachines(isGlobalTables)
+    m_entries(entries)
     {
+        while ((1u << m_indexBits) < m_entries.size()) m_indexBits++; // calc log2
         m_stats = {0u, 0u, getBTBSize()};
         size_t fsmTableSize = size_t{1} << historySize;
 
-        if (m_isGlobalTables) {
+        if (!m_isGlobalTables) {
             for (auto &entry : m_entries) {
                 entry.stateMachines.assign(fsmTableSize, FSM(m_fsmInitialState));
             }
@@ -167,6 +171,7 @@ public:
         auto entry = getEntry(pc, &tag);
 
         if (!entry->isInitialized || entry->tag != tag) {
+            *dst = pc + 4;
             return NOT_TAKEN;
         }
 
@@ -185,13 +190,20 @@ public:
     void update(uint32_t pc, uint32_t targetPc, bool taken, uint32_t pred_dst) {
         uint32_t tag;
         auto entry = getEntry(pc, &tag);
-        auto fsm = getFsm(pc, entry);
+
 
         if (!entry->isInitialized || entry->tag != tag) {
             entry->overwrite(tag, targetPc, m_fsmInitialState);
         }
 
-        entry->history = ((entry->history << 1) | taken) & m_historyMask;
+        entry->target = targetPc;
+
+        auto fsm = getFsm(pc, entry);
+
+        if (m_isGlobalHist) {
+            m_globalHistory =  ((m_globalHistory << 1) | taken) & m_historyMask;
+        }
+        else entry->history = ((entry->history << 1) | taken) & m_historyMask;
 
         fsm->update(taken);
 
