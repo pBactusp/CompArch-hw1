@@ -101,11 +101,11 @@ class BranchPredictor {
     std::vector<BTBEntry> m_entries;
     SIM_stats m_stats;
 
-
-    BTBEntry* getEntry(uint32_t pc, uint32_t* tag) {
-        *tag = (pc >> ( 2 + m_indexBits)) & m_tagMask;
+    uint32_t getTag(uint32_t pc) {
+        return (pc >> ( 2 + m_indexBits)) & m_tagMask;;
+    }
+    BTBEntry* getEntry(uint32_t pc) {
         uint32_t entryIndex = (pc >> 2) & (m_entries.size() - 1);
-
         return &m_entries[entryIndex];
     }
     FSM* getFsm(uint32_t pc, BTBEntry* entry) {
@@ -167,8 +167,8 @@ public:
     }
 
     bool predict(uint32_t pc, uint32_t *dst) {
-        uint32_t tag;
-        auto entry = getEntry(pc, &tag);
+        uint32_t tag = getTag(pc);
+        auto entry = getEntry(pc);
 
         if (!entry->isInitialized || entry->tag != tag) {
             *dst = pc + 4;
@@ -188,8 +188,8 @@ public:
     }
 
     void update(uint32_t pc, uint32_t targetPc, bool taken, uint32_t pred_dst) {
-        uint32_t tag;
-        auto entry = getEntry(pc, &tag);
+        uint32_t tag = getTag(pc);
+        auto entry = getEntry(pc);
 
 
         if (!entry->isInitialized || entry->tag != tag) {
